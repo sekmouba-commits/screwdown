@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0d1220">
+<title>Screw Down — clone jouable</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;overflow:hidden;background:#0d1220;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#fff;touch-action:none;user-select:none}
+  #game{display:block;width:100vw;height:100vh}
+  .hud{position:fixed;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top) + 10px) 14px 0;display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none}
+  .chip{background:rgba(8,14,26,.72);border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:8px 12px;font-size:13px;font-weight:700;letter-spacing:.02em;backdrop-filter:blur(8px)}
+  .chip small{display:block;font-size:10px;font-weight:600;opacity:.55;letter-spacing:.08em;text-transform:uppercase}
+  .right{text-align:right}
+  .hearts{font-size:18px;letter-spacing:2px;margin-top:6px}
+  .bar{position:fixed;left:14px;right:14px;bottom:calc(env(safe-area-inset-bottom) + 16px);height:10px;border-radius:99px;background:rgba(255,255,255,.10);overflow:hidden;border:1px solid rgba(255,255,255,.10)}
+  .bar span{display:block;height:100%;width:0%;background:linear-gradient(90deg,#2ee6a8,#f7d64a 60%,#ff5a5a);transition:width .06s linear}
+  .bar.red span{background:#ff5a5a}
+  .overlay{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:28px;background:radial-gradient(circle at 50% 30%,rgba(46,230,168,.16),rgba(13,18,32,.96) 60%);backdrop-filter:blur(4px)}
+  .overlay.hidden{display:none}
+  .overlay h1{margin:0 0 6px;font-size:40px;letter-spacing:-.02em;line-height:1}
+  .overlay h1 b{color:#2ee6a8}
+  .overlay p{margin:8px 0;max-width:320px;font-size:15px;line-height:1.45;color:#c7d0e0}
+  .overlay .small{font-size:12px;color:#8c99ad}
+  .btn{margin-top:18px;background:linear-gradient(180deg,#37f0b4,#17c98c);color:#06231a;border:0;border-radius:16px;padding:16px 34px;font-size:17px;font-weight:800;letter-spacing:.02em;box-shadow:0 8px 24px rgba(23,201,140,.35)}
+  .big{font-size:56px;font-weight:800;margin:2px 0 0}
+  .label{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#8c99ad}
+  .lock{position:fixed;top:0;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;background:rgba(13,18,32,.75);font-size:18px;font-weight:700;letter-spacing:.06em;opacity:0;pointer-events:none;transition:opacity .2s}
+  .lock.on{opacity:1}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div class="hud">
+  <div class="chip" id="depthChip"><small>profondeur</small><span id="depth">0 m</span></div>
+  <div class="right">
+    <div class="chip"><small>score</small><span id="score">0</span></div>
+    <div class="hearts" id="hearts">❤❤❤</div>
+  </div>
+</div>
+<div class="bar" id="heatBar"><span id="heat"></span></div>
+<div class="lock" id="lock">SURCHAUFFE — RELÂCHEZ</div>
+
+<div class="overlay" id="start">
+  <h1>Screw<b>Down</b></h1>
+  <p>Maintenez l'écran pour faire forer la vis vers le bas.<br>Glissez le doigt pour choisir votre colonne.</p>
+  <p class="small">Bois et plastique se cassent vite. L'acier ralentit. Les bombes coûtent une vie.</p>
+  <button class="btn" id="playBtn">JOUER</button>
+</div>
+
+<div class="overlay hidden" id="end">
+  <div class="label">partie terminée</div>
+  <div class="big" id="finalScore">0</div>
+  <p id="endMsg">Vous avez atteint 0 m.</p>
+  <p class="small" id="bestMsg">Meilleur score : 0</p>
+  <button class="btn" id="againBtn">REJOUER</button>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  const cv = document.getElementById('game');
+  const ctx = cv.getContext('2d');
+  let W = 0, H = 0, DPR = 1;
+
+  const els = {
+    depth: document.getElementById('depth'),
+    score: document.getElementById('score'),
+    hearts: document.getElementById('hearts'),
+    heat: document.getElementById('heat'),
+    heatBar: document.getElementById('heatBar'),
+    start: document.getElementById('start'),
+    end: document.getElementById('end'),
+    finalScore: document.getElementById('finalScore'),
+    endMsg: document.getElementById('endMsg'),
+    bestMsg: document.getElementById('bestMsg'),
+    lock: document.getElementById('lock')
+  };
+
+  const PX_PER_M = 7;          // 7 px = 1 m
+  const ROW_H = 66;            // height of one layer
+  const CELLS = 4;             // columns per layer
+
+  let state = 'menu';          // menu | play | over
+  let layers = [], particles = [], coins = [];
+  let drill, camera, heat, overheated, lockUntil, score, lives, targetDepth, level, best;
+  let holding = false, pointerX = 0, lastT = 0, shake = 0, combo = 0, lastBreakAt = 0;
+  let audioCtx = null;
+
+  try { best = parseInt(localStorage.getItem('screwdown_best') || '0', 10) || 0; } catch(e) { best = 0; }
+
+  function resize(){
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    cv.width = Math.floor(W * DPR);
+    cv.height = Math.floor(H * DPR);
+    cv.style.width = W + 'px';
+    cv.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function rand(a, b){ return a + Math.random() * (b - a); }
+  function pick(arr){ return arr[Math.floor(Math.random() * arr.length)]; }
+
+  // ---------- level generation ----------
+  const TYPES = {
+    wood:    { hp: 1, color: '#c98b4b', dark: '#a06a34', score: 10, name: 'bois' },
+    plastic: { hp: 1, color: '#4fc3f7', dark: '#2b91c4', score: 12, name: 'plastique' },
+    steel:   { hp: 3, color: '#9aa7b8', dark: '#6d7a8c', score: 30, name: 'acier' },
+    bomb:    { hp: 1, color: '#ff5a5a', dark: '#c62828', score: 0,  name: 'bombe' }
+  };
+
+  function makeLevel(lvl){
+    layers = [];
+    const total = 26 + lvl * 4;                 // number of layers
+    const cellW = W / CELLS;
+
+    for (let r = 0; r < total; r++){
+      const y = -260 - r * ROW_H;
+      const cells = [];
+      // number of filled cells: 3 or 4, with gaps
+      let filled = Math.random() < 0.55 ? CELLS : CELLS - 1;
+      const holes = [];
+      while (holes.length < CELLS - filled){
+        const h = Math.floor(Math.random() * CELLS);
+        if (holes.indexOf(h) === -1) holes.push(h);
+      }
+      for (let c = 0; c < CELLS; c++){
+        if (holes.indexOf(c) !== -1) continue;
+        let t;
+        const roll = Math.random();
+        const steelChance = Math.min(0.10 + lvl * 0.05, 0.34);
+        const bombChance  = Math.min(0.05 + lvl * 0.02, 0.16);
+        if (roll < bombChance) t = 'bomb';
+        else if (roll < bombChance + steelChance) t = 'steel';
+        else if (roll < bombChance + steelChance + 0.45) t = 'wood';
+        else t = 'plastic';
+        cells.push({ c: c, x: c * cellW + cellW / 2, w: cellW - 8, type: t, hp: TYPES[t].hp, dead: false, flash: 0 });
+      }
+      layers.push({ y: y, h: ROW_H - 10, cells: cells, cleared: false });
+    }
+    targetDepth = Math.round((total * ROW_H + 260) / PX_PER_M) - 10;
+  }
+
+  function reset(lvl){
+    level = lvl || 1;
+    score = 0; lives = 3; heat = 0; overheated = false; lockUntil = 0;
+    combo = 0; lastBreakAt = 0; particles = []; shake = 0;
+    drill = { x: W / 2, y: -120, vx: 0, spin: 0, vy: 0 };
+    camera = 0;
+    makeLevel(level);
+    updateHud();
+  }
+
+  // ---------- sound ----------
+  function beep(freq, dur, type, gain){
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = type || 'sine'; o.frequency.value = freq;
+      g.gain.value = gain || 0.05;
+      g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(); o.stop(audioCtx.currentTime + dur);
+    } catch(e){}
+  }
+
+  // ---------- input ----------
+  function pointerPos(e){
+    const t = (e.touches && e.touches[0]) ? e.touches[0] : e;
+    return t.clientX || 0;
+  }
+  function press(e){
+    if (state !== 'play') return;
+    holding = true;
+    pointerX = pointerPos(e);
+    if (e.cancelable) e.preventDefault();
+  }
+  function move(e){
+    if (state !== 'play') return;
+    if (holding) pointerX = pointerPos(e);
+    if (e.cancelable) e.preventDefault();
+  }
+  function release(e){
+    holding = false;
+    if (e && e.cancelable) e.preventDefault();
+  }
+  cv.addEventListener('touchstart', press, { passive: false });
+  cv.addEventListener('touchmove', move, { passive: false });
+  cv.addEventListener('touchend', release, { passive: false });
+  cv.addEventListener('touchcancel', release, { passive: false });
+  cv.addEventListener('mousedown', press);
+  cv.addEventListener('mousemove', move);
+  window.addEventListener('mouseup', release);
+
+  // ---------- HUD ----------
+  function updateHud(){
+    const d = Math.max(0, Math.round((drill.y + 120) / PX_PER_M));
+    els.depth.textContent = d + ' m';
+    els.score.textContent = String(score);
+    els.hearts.textContent = '❤'.repeat(Math.max(0, lives)) + '♡'.repeat(Math.max(0, 3 - lives));
+    const pct = Math.min(100, heat);
+    els.heat.style.width = pct + '%';
+    els.heatBar.classList.toggle('red', pct > 80);
+  }
+
+  // ---------- particles ----------
+  function burst(x, y, color, n){
+    for (let i = 0; i < n; i++){
+      particles.push({
+        x: x, y: y,
+        vx: rand(-140, 140), vy: rand(-220, 60),
+        life: rand(0.35, 0.8), max: 0.8,
+        size: rand(2, 5), color: color
+      });
+    }
+  }
+
+  // ---------- update ----------
+  function update(dt){
+    if (state !== 'play') return;
+
+    if (lockUntil && performance.now() < lockUntil){
+      els.lock.classList.add('on');
+    } else {
+      els.lock.classList.remove('on');
+      if (overheated){ overheated = false; heat = 0; }
+    }
+
+    const locked = overheated;
+
+    // heat
+    if (holding && !locked){
+      heat += 34 * dt;
+      if (heat >= 100){ heat = 100; overheated = true; lockUntil = performance.now() + 1200; beep(120, .25, 'sawtooth', .06); }
+    } else {
+      heat = Math.max(0, heat - 26 * dt);
+    }
+
+    // drilling
+    const speed = 470;
+    if (holding && !locked){
+      drill.vy = speed;
+      drill.spin += 22 * dt;
+    } else {
+      drill.vy *= Math.pow(0.001, dt);
+      drill.spin += 4 * dt;
+    }
+
+    // horizontal steering
+    if (holding && !locked){
+      const targetX = Math.max(30, Math.min(W - 30, pointerX));
+      drill.x += (targetX - drill.x) * Math.min(1, dt * 10);
+    }
+
+    drill.y += drill.vy * dt;
+
+    // camera follows with soft lag
+    const targetCam = drill.y - H * 0.38;
+    camera += (targetCam - camera) * Math.min(1, dt * 6);
+
+    // collisions
+    const dTop = drill.y - 26, dBot = drill.y + 30;
+    for (let i = 0; i < layers.length; i++){
+      const L = layers[i];
+      if (L.cleared) continue;
+      if (L.y + L.h < dTop || L.y > dBot) continue;
+      for (let j = 0; j < L.cells.length; j++){
+        const c = L.cells[j];
+        if (c.dead) continue;
+        if (Math.abs(c.x - drill.x) > c.w / 2 + 12) continue;
+
+        c.flash = 0.12;
+        if (!holding || locked){
+          continue; // touching without spinning doesn't break
+        }
+        // damage rate depends on type
+        const t = TYPES[c.type];
+        const rate = c.type === 'steel' ? 2.2 : 9;
+        c.hp -= rate * dt;
+
+        if (c.hp <= 0){
+          c.dead = true;
+          if (c.type === 'bomb'){
+            lives--; shake = 14;
+            burst(c.x, L.y + L.h / 2, '#ff5a5a', 26);
+            beep(80, .3, 'square', .08);
+            if (lives <= 0){ gameOver(); return; }
+          } else {
+            score += t.score + combo * 2;
+            combo++; lastBreakAt = performance.now();
+            burst(c.x, L.y + L.h / 2, t.color, 12);
+            beep(c.type === 'steel' ? 300 : 520, .06, 'triangle', .03);
+          }
+        }
+      }
+      // cleared row?
+      if (!L.cleared && L.cells.every(function(c){ return c.dead; })){
+        L.cleared = true;
+      }
+    }
+
+    // combo decay
+    if (performance.now() - lastBreakAt > 900) combo = 0;
+
+    // particles
+    for (let i = particles.length - 1; i >= 0; i--){
+      const p = particles[i];
+      p.life -= dt;
+      p.vy += 900 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+
+    if (shake > 0) shake = Math.max(0, shake - dt * 30);
+
+    // win condition: all layers passed and reached target
+    if (drill.y > targetDepth * PX_PER_M - 120 - 200){
+      // completed level
+      state = 'over';
+      finish(true);
+      return;
+    }
+
+    updateHud();
+  }
+
+  // ---------- draw ----------
+  function roundRect(x, y, w, h, r){
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function draw(){
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    // background
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#101a2e');
+    g.addColorStop(1, '#070b14');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // shaft guides
+    const cellW = W / CELLS;
+    ctx.strokeStyle = 'rgba(255,255,255,.045)';
+    ctx.lineWidth = 1;
+    for (let c = 1; c < CELLS; c++){
+      ctx.beginPath();
+      ctx.moveTo(c * cellW, 0);
+      ctx.lineTo(c * cellW, H);
+      ctx.stroke();
+    }
+
+    ctx.save();
+    ctx.translate(0, -camera);
+    if (shake > 0) ctx.translate(rand(-shake, shake), rand(-shake, shake));
+
+    // layers
+    for (let i = 0; i < layers.length; i++){
+      const L = layers[i];
+      if (L.y - camera > H + 80 || L.y + L.h - camera < -80) continue;
+      for (let j = 0; j < L.cells.length; j++){
+        const c = L.cells[j];
+        if (c.dead) continue;
+        const t = TYPES[c.type];
+        const x = c.x - c.w / 2;
+
+        // shadow
+        ctx.fillStyle = 'rgba(0,0,0,.35)';
+        roundRect(x + 2, L.y + 4, c.w, L.h, 12); ctx.fill();
+
+        // body
+        const grd = ctx.createLinearGradient(0, L.y, 0, L.y + L.h);
+        grd.addColorStop(0, t.color);
+        grd.addColorStop(1, t.dark);
+        ctx.fillStyle = c.flash > 0 ? '#ffffff' : grd;
+        roundRect(x, L.y, c.w, L.h, 12); ctx.fill();
+        if (c.flash > 0) c.flash -= 0.02;
+
+        // damage cracks for steel
+        if (c.type === 'steel' && c.hp < 3){
+          ctx.strokeStyle = 'rgba(0,0,0,.45)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(x + c.w * .2, L.y + 10);
+          ctx.lineTo(x + c.w * .45, L.y + L.h * .55);
+          ctx.lineTo(x + c.w * .28, L.y + L.h - 10);
+          ctx.stroke();
+        }
+
+        // icon
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '600 ' + Math.floor(Math.min(c.w * .34, 22)) + 'px -apple-system, sans-serif';
+        if (c.type === 'bomb'){
+          ctx.fillStyle = '#2b0b0b';
+          ctx.beginPath();
+          ctx.arc(c.x, L.y + L.h / 2, Math.min(c.w, L.h) * .22, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#ffd2d2'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(c.x + 6, L.y + L.h / 2 - 10); ctx.lineTo(c.x + 13, L.y + L.h / 2 - 18); ctx.stroke();
+        } else if (c.type === 'steel'){
+          ctx.fillStyle = 'rgba(0,0,0,.35)';
+          ctx.fillText('⛓', c.x, L.y + L.h / 2 + 1);
+        } else {
+          ctx.fillStyle = 'rgba(0,0,0,.22)';
+          ctx.fillText(c.type === 'wood' ? '≋' : '◆', c.x, L.y + L.h / 2 + 1);
+        }
+      }
+    }
+
+    // depth markers
+    const startM = Math.floor((-camera) / PX_PER_M / 20) * 20;
+    for (let m = startM; m < startM + 400; m += 20){
+      const y = m * PX_PER_M - 120;
+      if (y - camera < -20 || y - camera > H + 20) continue;
+      ctx.fillStyle = 'rgba(255,255,255,.10)';
+      ctx.fillRect(0, y, W, 1);
+      ctx.fillStyle = 'rgba(255,255,255,.22)';
+      ctx.font = '10px -apple-system, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(m + ' m', 8, y - 4);
+    }
+
+    // drill
+    drawDrill(drill.x, drill.y, drill.spin, holding && !overheated);
+
+    // particles
+    for (let i = 0; i < particles.length; i++){
+      const p = particles[i];
+      ctx.globalAlpha = Math.max(0, p.life / p.max);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x, p.y, p.size, p.size);
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.restore();
+
+    // vignette
+    const v = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * .35, W / 2, H / 2, Math.max(W, H) * .75);
+    v.addColorStop(0, 'rgba(0,0,0,0)');
+    v.addColorStop(1, 'rgba(0,0,0,.55)');
+    ctx.fillStyle = v;
+    ctx.fillRect(0, 0, W, H);
+
+    // target hint
+    if (state === 'play'){
+      ctx.fillStyle = 'rgba(46,230,168,.85)';
+      ctx.font = '600 12px -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('OBJECTIF ' + targetDepth + ' m', W / 2, H - 44);
+    }
+  }
+
+  function drawDrill(x, y, spin, active){
+    ctx.save();
+    ctx.translate(x, y);
+
+    // glow when active
+    if (active){
+      const gl = ctx.createRadialGradient(0, 0, 4, 0, 0, 60);
+      gl.addColorStop(0, 'rgba(46,230,168,.35)');
+      gl.addColorStop(1, 'rgba(46,230,168,0)');
+      ctx.fillStyle = gl;
+      ctx.beginPath(); ctx.arc(0, 0, 60, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // shaft
+    ctx.fillStyle = '#cfd8e6';
+    roundRect(-9, -58, 18, 58, 5); ctx.fill();
+    ctx.fillStyle = '#9aa7b8';
+    for (let i = 0; i < 4; i++){
+      roundRect(-9, -52 + i * 13, 18, 4, 2); ctx.fill();
+    }
+
+    // chuck
+    ctx.fillStyle = '#5b6b80';
+    roundRect(-16, -18, 32, 20, 6); ctx.fill();
+
+    // bit
+    ctx.rotate(spin);
+    ctx.fillStyle = '#e8eef7';
+    ctx.beginPath();
+    ctx.moveTo(-14, 2);
+    ctx.lineTo(14, 2);
+    ctx.lineTo(0, 34);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#7f8ea3';
+    ctx.lineWidth = 3;
+    for (let k = 0; k < 3; k++){
+      ctx.beginPath();
+      ctx.moveTo(-12 + k * 8, 4);
+      ctx.lineTo(-4 + k * 6, 24);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // ---------- flow ----------
+  function startGame(){
+    els.start.classList.add('hidden');
+    els.end.classList.add('hidden');
+    els.lock.classList.remove('on');
+    state = 'play';
+    reset(1);
+    beep(440, .08, 'triangle', .04);
+  }
+
+  function finish(won){
+    els.end.classList.remove('hidden');
+    els.finalScore.textContent = String(score);
+    const d = Math.round((drill.y + 120) / PX_PER_M);
+    els.endMsg.textContent = won ? 'Puits terminé ! Profondeur atteinte : ' + Math.max(0, d) + ' m.' : 'Chute à ' + Math.max(0, d) + ' m.';
+    if (score > best){ best = score; try { localStorage.setItem('screwdown_best', String(best)); } catch(e){} }
+    els.bestMsg.textContent = 'Meilleur score : ' + best;
+  }
+
+  function gameOver(){
+    state = 'over';
+    finish(false);
+    beep(90, .5, 'sawtooth', .07);
+  }
+
+  document.getElementById('playBtn').addEventListener('click', startGame);
+  document.getElementById('againBtn').addEventListener('click', startGame);
+
+  function loop(t){
+    const dt = Math.min(0.033, (t - lastT) / 1000 || 0);
+    lastT = t;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // idle preview before playing
+  drill = { x: W / 2, y: -120, vx: 0, spin: 0, vy: 0 };
+  camera = 0; heat = 0; score = 0; lives = 3; level = 1; targetDepth = 0;
+  makeLevel(1);
+  updateHud();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
