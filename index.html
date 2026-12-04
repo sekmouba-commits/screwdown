@@ -72,7 +72,7 @@
   var cv = document.getElementById('game');
   var ctx = cv.getContext('2d');
   var W = 0, H = 0, DPR = 1;
-  var PX_PER_M = 6, ROW_H = 74, COLS = 4, TIER_M = 250;
+  var PX_PER_M = 8, ROW_H = 74, COLS = 4, TIER_M = 200;
 
   var TYPES = {
     wood:    { t: 0.13, color: '#c9873f', dark: '#8d5a22', score: 10, chip: '#d99a55' },
@@ -253,7 +253,7 @@
     if (invuln > 0) invuln -= dt;
 
     // vertical movement
-    var speed = 430;
+    var speed = 210;
     if (holding){
       drill.vy += (speed - drill.vy) * Math.min(1, dt * 9);
       drill.spin += 26 * dt;
